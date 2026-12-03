@@ -1,0 +1,7 @@
+### SYSTEM 4 fork demo (offline, no API) — cwd: /Users/ahmetgenc/Workspace/claude-genai-course/1796218106/Build a Multi-Shift Quality Monitoring System with Claude Orchestration/04-fork-scratchpad/solution
+EXPLAIN defects_since: [(7, 0, 0, 'SEARCH defects USING INDEX idx_defects_ts (ts>?)')]
+before: hot_state sha=110086f286fa379d main_scratchpad sha=4ca098c2c1a3577c lines=1
+fork H1-lot-2026-0430-B: dir=data/forks/H1-lot-2026-0430-B scratchpad_lines=1
+fork H2-night-shift-process: dir=data/forks/H2-night-shift-process scratchpad_lines=1
+after:  hot_state sha=110086f286fa379d main_scratchpad sha=4ca098c2c1a3577c lines=1
+main state untouched by forks: True

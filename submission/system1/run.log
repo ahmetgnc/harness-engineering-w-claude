@@ -1,0 +1,22 @@
+### SYSTEM 1 run — cwd: /Users/ahmetgenc/Workspace/claude-genai-course/1796218106/Build a Claims Intake Agent with a stop_reason-Driven Loop/exercises/03-dynamic-decomposition/solution
+$ python -m claims_intake.run --all
+run_dir: /Users/ahmetgenc/Workspace/claude-genai-course/1796218106/Build a Claims Intake Agent with a stop_reason-Driven Loop/exercises/03-dynamic-decomposition/solution/runs/20261202_154510
+[claim_01_kitchen_fire] policy=POL-1001 expected=routed
+  → outcome=escalated turns=2 clarifications=0 tokens=6381/480 est=$0.0088
+[claim_02_stolen_bike] policy=POL-1007 expected=routed
+  → outcome=escalated turns=2 clarifications=0 tokens=6162/437 est=$0.0083
+[claim_03_water_damage] policy=POL-1004 expected=routed
+  → outcome=routed turns=8 clarifications=2 tokens=29966/1367 est=$0.0368
+[claim_04_neighbor_injury] policy=POL-1002 expected=routed
+  → outcome=routed turns=5 clarifications=0 tokens=17582/982 est=$0.0225
+[claim_05_auto_collision] policy=POL-1003 expected=routed
+  → outcome=routed turns=4 clarifications=0 tokens=14740/871 est=$0.0191
+[claim_06_low_confidence_escalation] policy=POL-1008 expected=escalated
+  → outcome=escalated turns=3 clarifications=0 tokens=9443/638 est=$0.0126
+[claim_07_tree_falls_on_car] policy=POL-1005 expected=routed
+  → outcome=escalated turns=2 clarifications=0 tokens=6178/425 est=$0.0083
+[claim_08_minor_porch_damage] policy=POL-1006 expected=routed
+  → outcome=routed turns=5 clarifications=0 tokens=17363/859 est=$0.0217
+summary: /Users/ahmetgenc/Workspace/claude-genai-course/1796218106/Build a Claims Intake Agent with a stop_reason-Driven Loop/exercises/03-dynamic-decomposition/solution/runs/20261202_154510/summary.md
+total estimated cost: $0.1381
+### exit=0

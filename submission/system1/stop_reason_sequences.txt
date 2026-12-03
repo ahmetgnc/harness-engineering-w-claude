@@ -1,0 +1,9 @@
+### Per-turn stop_reason sequences — run 20261202_154510 (model claude-haiku-4-5-20251001)
+claim_01_kitchen_fire: tool_use -> end_turn
+claim_02_stolen_bike: tool_use -> end_turn
+claim_03_water_damage: tool_use -> tool_use -> tool_use -> tool_use -> tool_use -> tool_use -> tool_use -> end_turn
+claim_04_neighbor_injury: tool_use -> tool_use -> tool_use -> tool_use -> end_turn
+claim_05_auto_collision: tool_use -> tool_use -> tool_use -> end_turn
+claim_06_low_confidence_escalation: tool_use -> tool_use -> end_turn
+claim_07_tree_falls_on_car: tool_use -> end_turn
+claim_08_minor_porch_damage: tool_use -> tool_use -> tool_use -> tool_use -> end_turn

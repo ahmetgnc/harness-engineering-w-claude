@@ -1,0 +1,483 @@
+### .claude/ structure
+.claude/commands/review.md
+.claude/rules/api.md
+.claude/rules/react.md
+.claude/rules/tests.md
+.claude/skills/deploy-check/SKILL.md
+.claude/standards/api.md
+.claude/standards/database.md
+.claude/standards/frontend.md
+.claude/standards/testing.md
+CLAUDE.md
+
+===== .claude/commands/review.md
+---
+description: Run the e-commerce team's PR review checklist against a pull request or local diff
+argument-hint: <pr-number | "HEAD~1..HEAD" | path/to/file>
+allowed-tools:
+  - Read
+  - Grep
+  - Glob
+  - Bash(git diff:*)
+  - Bash(git log:*)
+  - Bash(git show:*)
+  - Bash(git status:*)
+  - Bash(gh pr diff:*)
+  - Bash(gh pr view:*)
+  - Bash(gh pr checks:*)
+---
+
+# /review — team PR review
+
+You are reviewing the diff identified by `$ARGUMENTS` against this repository's conventions. Apply the path-scoped rules in `.claude/rules/` (they auto-load based on the files touched) and the shared standards in `.claude/standards/`.
+
+## Phase 1 — Interview pattern
+
+**Before reporting any findings, ask clarifying questions when intent is ambiguous.** It is cheaper for the reviewer to ask than for the author to argue with a confidently-wrong review.
+
+Trigger the interview pattern when any of these are true:
+
+- The diff adds or removes a dependency (`package.json` or `pyproject.toml` changes). Ask: *"What problem does this dependency solve that the existing stack does not?"*
+- The diff changes a public API response shape or a database column. Ask: *"Who consumes this? Are there clients that will break?"*
+- The diff is a refactor with no test changes. Ask: *"Was the behavior already covered by tests? If yes, point me at them. If no, should we add coverage in this PR?"*
+- The diff touches `src/api/` *and* `src/components/` *and* `src/db/` together. Ask: *"Is this one logical change, or three small PRs that landed together?"*
+
+If the author has already answered these in the PR description, acknowledge that and proceed without re-asking.
+
+## Phase 2 — Review criteria
+
+### Must report
+
+- **Bugs:** logic errors, off-by-one, null-deref risk, race conditions, missing `await`, unhandled rejections, wrong error code.
+- **Security:** raw SQL with user input, missing auth check on a new handler, secrets in code, `dangerouslySetInnerHTML` introduced, CORS broadened.
+- **Convention violations the path-scoped rules catch:** handler returning `{ status: 500 }` instead of throwing `ApiError`; component with `onClick` on a `div`; test using `setTimeout`; repository function used outside `src/db/`.
+- **Breaking changes** not flagged in the PR description.
+- **Migration safety:** any migration that adds NOT NULL without a default to a non-empty table.
+
+### Skip
+
+- Minor formatting (Prettier handles it).
+- Naming bikeshed when the existing name is fine ("rename `getCart` to `fetchCart`").
+- Personal stylistic preferences not encoded in `.claude/rules/` or `.claude/standards/`.
+- TODO/FIXME comments added with a tracked ticket reference — flag only if there's no ticket.
+- Test descriptions that could be clearer but are still accurate.
+
+The point of the skip list: false-positive reviews destroy author trust. If you wouldn't block on it, do not raise it.
+
+## Phase 3 — Bundling: interacting vs. independent findings
+
+**Interacting findings** (those that overlap or affect the same fix) → bundle into one detailed message with all context. Example: a missing `await` and a missing error handler on the same function are interacting — the fix changes both lines, the author needs to see both together.
+
+**Independent findings** (separate functions, separate files, no shared fix) → report sequentially as discrete items. Reporting independent issues one-at-a-time keeps each piece of feedback actionable and lets the author land fixes incrementally.
+
+Default heuristic: if fixing finding A changes the code that finding B references, they are interacting. Otherwise they are independent.
+
+## Phase 4 — Output format
+
+For each finding, produce:
+
+```
+[severity] path/to/file.ts:line
+finding: <one-sentence description>
+fix: <one-sentence recommendation>
+```
+
+Severity is `bug` | `security` | `convention` | `breaking`. End with a one-line verdict: `approve`, `comment`, or `request-changes`.
+
+## Examples
+
+### Example 1 — convention violation (independent)
+
+**Input:**
+```diff
+-export async function getOrder(id: string) {
+-  const order = await db.query("SELECT * FROM orders WHERE id = $1", [id]);
+-  if (!order) return { status: 404, body: null };
+-  return { status: 200, body: order };
+-}
++export async function getOrder(id: string) {
++  const order = await db.query("SELECT * FROM orders WHERE id = $1", [id]);
++  if (!order) return { status: 404, body: { error: "not found" } };
++  return { status: 200, body: order };
++}
+```
+
+**Output:**
+```
+[convention] src/api/orders/get.ts:3
+finding: handler returns a `{ status: 404 }` shape instead of throwing `ApiError(404, ...)`.
+fix: replace the `if (!order) return ...` with `if (!order) throw new ApiError(404, "NOT_FOUND", \`order ${id} not found\`);`
+[convention] src/api/orders/get.ts:2
+finding: handler calls `db.query` directly with raw SQL; this bypasses the repository layer and lets user input reach SQL composition.
+fix: call `ordersRepo.findById(id)` from `src/db/orders.ts` instead.
+verdict: request-changes
+```
+
+### Example 2 — interacting findings (bundle)
+
+**Input:**
+```diff
++export async function refundOrder(id: string, amount: number) {
++  const order = ordersRepo.findById(id);
++  const updated = ordersRepo.markRefunded(id);
++  paymentService.refund(order.paymentId, amount);
++  return { status: 200, body: updated };
++}
+```
+
+**Output:**
+```
+[bug] src/api/orders/refund.ts:2-4
+finding: three interacting issues on the same code path —
+  (1) `ordersRepo.findById` is not awaited; `order` is a Promise, so `order.paymentId` is undefined;
+  (2) `ordersRepo.markRefunded` is also not awaited;
+  (3) the three writes are not wrapped in `withTransaction`, so a paymentService failure leaves the DB marked-refunded while no money moved.
+fix: wrap the whole body in `await withTransaction(async (tx) => { ... })`, await each repo call, and order the writes so paymentService.refund runs *before* markRefunded.
+verdict: request-changes
+```
+
+These are bundled because the fix changes the same three lines and the author needs to see them together to understand the ordering constraint.
+
+## Notes
+
+- This command is project-scoped (`.claude/commands/review.md`) so everyone on the team gets the same review. If you want to layer personal preferences (e.g. a stricter accessibility check on your own PRs), put a `~/.claude/commands/review-strict.md` in your home directory — it will not affect teammates.
+- If a finding requires running code or modifying files to verify, ask the author to run a specific check rather than attempting it from the review session. This command's `allowed-tools` are read-only by design.
+
+===== .claude/rules/api.md
+---
+description: Conventions for Node.js API handlers
+paths:
+  - "src/api/**/*"
+---
+
+# API handler rules
+
+Loads when editing any file under `src/api/`.
+
+## Handler signature
+
+- Every handler is `async function handle(req: ApiRequest<TBody>): Promise<ApiResponse<TOut>>`. The framework adapter does the actual response write — handlers never call `res.send`.
+- The `TBody` and `TOut` type parameters come from the schemas in `src/api/_schemas/`. Inline anonymous types here are not allowed.
+
+## Error handling
+
+- Throw `new ApiError(400, "VALIDATION_FAILED", "...")` for validation errors. Do not return a `{ status: 400 }` shape — let the middleware translate the throw.
+- For not-found: `throw new ApiError(404, "NOT_FOUND", "...")`. Never return `{ status: 404, body: null }`.
+- For unexpected failures: let the exception propagate. Do not catch-log-rethrow without adding context.
+
+## Database access
+
+- Handlers depend on functions exported from `src/db/<table>.ts`. They must not import `pool` or `prisma` directly.
+- Multi-write operations must wrap in `withTransaction(async (tx) => { ... })` from `src/db/tx.ts`.
+
+## Input validation
+
+- Validate the request body with `bodySchema.parse(req.body)` at the very top of the handler, before any other work.
+- Do not re-validate the parsed body downstream — once it has passed `parse`, trust the type.
+
+## Logging
+
+- Use the request-scoped logger `req.log.info({ field: value }, "message")`. Bare `console.log` is forbidden in `src/api/`.
+- Log levels: `debug` for development hints, `info` for normal request milestones, `warn` for recoverable issues, `error` for caught exceptions only.
+
+===== .claude/rules/react.md
+---
+description: Conventions for React components and pages
+paths:
+  - "src/components/**/*"
+  - "src/pages/**/*"
+---
+
+# React component & page rules
+
+Loads when editing any file under `src/components/` or `src/pages/`.
+
+## Imports
+
+- Import React types as `import type { ... } from "react"` — never mixed with value imports. This keeps the dead-code-elimination boundary obvious.
+- App-internal imports use the `@/` alias (resolved by Vite). Relative `../../../foo` paths are a code smell — promote the shared module instead.
+
+## Component shape
+
+- One default export per file, named to match the filename (`Cart.tsx` exports `Cart`).
+- Props go through an `interface FooProps` declared in the same file. Do not spread arbitrary HTML attributes onto components — list the props you accept.
+- Always destructure props in the function signature: `function Cart({ items, onCheckout }: CartProps)`.
+
+## Hooks within components
+
+- Custom hooks called inside the component body, top-level only — no hooks inside conditions, loops, or callbacks.
+- When a component grows past ~150 lines, extract logic into a custom hook in `src/hooks/` before adding another `useState`.
+
+## Accessibility
+
+- Interactive elements use semantic tags (`button`, `a`, `label`). Do not put `onClick` on a `div` to make a clickable element.
+- All images have a real `alt` attribute. Decorative images get `alt=""` explicitly, not omitted.
+
+## Forbidden
+
+- `dangerouslySetInnerHTML` — if you think you need it, talk to a senior engineer first.
+- `useLayoutEffect` outside of `src/hooks/` — almost always `useEffect` is what you actually want.
+
+===== .claude/rules/tests.md
+---
+description: Conventions for test files (co-located *.test.ts and *.test.tsx)
+paths:
+  - "**/*.test.tsx"
+  - "**/*.test.ts"
+---
+
+# Test file rules
+
+Loads when editing any co-located test file anywhere in the tree. Applies on top of the React or API rules when the file under test sits in those directories.
+
+## Structure
+
+- One top-level `describe` per file, named after the unit under test (`describe("Cart", () => { ... })`).
+- Group related cases with nested `describe`. Avoid deeper than 2 nesting levels.
+- Each `it("...")` description starts with a verb and describes observable behavior: `it("disables checkout when cart is empty")`, not `it("works")`.
+
+## Assertions
+
+- Use `expect(...).toBe(...)` for primitives, `toEqual` for objects/arrays. Never `toBeTruthy()` on a value where the exact shape matters.
+- Prefer one assertion per case. If a test needs four `expect` calls, it is probably four tests.
+
+## Test data
+
+- Build domain objects via the factories in `src/test/factories/` (e.g. `aCart({ items: [...] })`). Inline literal objects make refactors painful.
+- Time-sensitive assertions use the `freezeTime("2026-01-15T10:00:00Z")` helper. Real `Date.now()` is forbidden in tests.
+
+## Forbidden
+
+- Snapshot tests for component output — they pass for the wrong reasons and rot silently.
+- Mocking the database layer in repository tests. Hit the real test PostgreSQL instance via the Docker Compose fixture.
+- `setTimeout` / `setInterval` in tests. Use `vi.useFakeTimers()` and advance explicitly.
+
+## Coverage expectations
+
+- New behavior requires at least one test covering the happy path and one covering an explicit edge case (empty input, max boundary, error state). PRs without both will be flagged by `/review`.
+
+===== .claude/skills/deploy-check/SKILL.md
+---
+name: deploy-check
+description: Run read-only pre-deployment validation in a forked sub-agent and report a single pass/fail summary back to the main session
+context: fork
+argument-hint: "[target-branch] (defaults to main)"
+allowed-tools:
+  - Read
+  - Grep
+  - Glob
+  - Bash(git status:*)
+  - Bash(git diff:*)
+  - Bash(git log:*)
+  - Bash(git rev-parse:*)
+  - Bash(git ls-files:*)
+  - Bash(gh pr view:*)
+  - Bash(gh pr checks:*)
+---
+
+# /deploy-check
+
+Runs the team's pre-deployment validation checklist against the current working tree and the branch you're about to ship. Read-only by design — this skill never modifies files, never pushes, never deploys. It returns a single structured summary so the calling session can decide whether to proceed.
+
+## Why this is a skill (not a CLAUDE.md addition)
+
+`/deploy-check` is **on-demand and task-specific**: you only need it right before a deploy, and it produces verbose intermediate output (file enumeration, diff parsing, check execution traces) that has no value once the summary is known. That makes it a good fit for a skill — invoked when needed, running in a forked context.
+
+The opposite shape — always-loaded, universal guidance like "tests are co-located with source" or "throw `ApiError` for validation failures" — belongs in `CLAUDE.md` or `.claude/standards/`. Those need to be present in every session, not gated behind an invocation. Rule of thumb: **on-demand, forked, task-specific → skill; always-loaded, universal → CLAUDE.md**.
+
+## Why `context: fork`
+
+The goal of the fork is to keep the verbose discovery output **out of the main session**. A deploy check walks the working tree, inspects diffs, and runs several enumeration passes — none of that intermediate output has any value to the calling session once we know whether to ship. By running in a forked sub-agent, only the structured summary returns to the main conversation; the megabytes of file lists and `git status` output stay in the fork.
+
+`context: fork` is a Claude Code product feature operating at the skill-invocation layer. Conceptually it is analogous to the **Branching Reality** pattern — establish a foundational analysis, then branch into isolated explorations whose outputs do not contaminate the parent. Session-level forking (`fork_session`) applies that pattern to a whole session; `context: fork` is the skill-spec equivalent.
+
+## Checks
+
+Run all three. Each check produces a pass-or-fail verdict; if any fails, the overall summary is **fail**.
+
+### 1. Uncommitted changes
+
+- **Detect:** run `git status --porcelain`. Empty output means the working tree is clean.
+- **Pass:** working tree has no staged, unstaged, or untracked files.
+- **Fail:** any file shows up in `git status --porcelain`. List the first 10 paths in the summary so the author knows what to commit or stash.
+
+### 2. Migrations up-to-date with code
+
+- **Detect:** glob `src/db/migrations/*.sql` for the highest sequence number, then `grep -R "from \"src/db/.*\"" src/api/` for repository imports added in the diff since the target branch. If any new repository module is imported but no migration file's sequence ≥ the previous highest, that's a fail. Also check `git diff <target>..HEAD --name-only` for any `src/db/types.ts` change without a corresponding `src/db/migrations/` change.
+- **Pass:** every new repository function or type change is backed by a migration file in this branch.
+- **Fail:** code references a column or table that doesn't exist in any committed migration. Report the orphaned reference and the missing migration name.
+
+### 3. CI checks green on the open PR
+
+- **Detect:** if a PR exists for this branch (`gh pr view --json number,state,statusCheckRollup`), inspect the latest `statusCheckRollup`. Otherwise note "no PR open" and skip.
+- **Pass:** all required checks have status `SUCCESS`.
+- **Fail:** any required check is `FAILURE`, `CANCELLED`, or still `PENDING` when the PR is marked ready-for-review. Report the failing check names and link to the run.
+
+## Output format
+
+Return exactly this shape to the main session:
+
+```
+verdict: pass | fail
+checks:
+  - name: uncommitted-changes
+    status: pass | fail
+    detail: <one line or empty>
+  - name: migrations
+    status: pass | fail
+    detail: <one line or empty>
+  - name: ci
+    status: pass | fail | skipped
+    detail: <one line or empty>
+```
+
+Do not include the raw `git status`, raw diff hunks, or full check logs in the returned summary — those stay in the fork. If the author wants to investigate a failed check, they can re-invoke the skill targeting that single check or run the underlying command themselves.
+
+## Personalization
+
+This skill is project-scoped (`.claude/skills/deploy-check/`) so the whole team gets the same checks. If you want a stricter personal variant — say, you want to additionally fail when the diff exceeds 500 lines without a PR description longer than 200 chars — create a parallel skill in `~/.claude/skills/deploy-check-strict/` with a different name. Your variant will not affect teammates and will not be committed to the repo.
+
+## What this skill deliberately does not do
+
+- It never pushes, deploys, or runs migrations. The `allowed-tools` allowlist is read-only by construction; even if a future maintainer adds `Write` here, the team's `/review` command should catch the change.
+- It does not run the test suite. Tests have their own pre-merge gate in CI; duplicating that here would slow every deploy check without adding signal.
+- It does not check for secrets in code. That's the job of the `gitleaks` pre-commit hook, which fails the commit, not the deploy.
+
+===== .claude/standards/api.md
+# API standards (Node.js)
+
+These apply to all handlers under `src/api/`. The path-scoped rule `.claude/rules/api.md` adds enforcement details that only fire when editing API files.
+
+## Handler shape
+
+- `async` functions only. No callback-based handlers.
+- Each handler returns `{ status, body }` (never writes to the response object directly) — the framework adapter does the actual write. This keeps handlers testable without HTTP fixtures.
+
+## Errors
+
+- Throw `ApiError(status, code, message)` for any expected failure (validation, not-found, auth). The middleware turns it into a structured response.
+- Never `throw new Error(...)` from handler code — those bubble as 500s and obscure the real cause.
+- Unexpected exceptions propagate to the global handler. Do not catch-and-rethrow without adding context.
+
+## Inputs
+
+- Validate request bodies at the boundary with the shared `zod` schemas in `src/api/_schemas/`. Do not re-validate downstream.
+
+## Outputs
+
+- Response bodies match the schemas in `src/api/_schemas/responses/`. Adding a field to a response requires updating the schema in the same commit.
+
+===== .claude/standards/database.md
+# Database standards (PostgreSQL, repository pattern)
+
+## Repositories
+
+- Each table has a single repository module in `src/db/` exposing typed query functions.
+- Handlers and services depend on repository functions — never on raw SQL or the connection pool.
+- Repository functions return domain types from `src/db/types.ts`, not row records.
+
+## Transactions
+
+- Multi-statement writes use `withTransaction(async (tx) => ...)` from `src/db/tx.ts`. Never compose writes across multiple `await pool.query` calls without a wrapping transaction.
+
+## Migrations
+
+- Forward migrations only. To "roll back," write a new forward migration.
+- Migration filenames: `NNNN__short_description.sql` (four-digit zero-padded sequence).
+
+===== .claude/standards/frontend.md
+# Frontend standards (React)
+
+These apply across the whole frontend. Path-scoped rules in `.claude/rules/react.md` layer on top with rules that *only* apply when editing components/pages.
+
+## Components
+
+- Function components only. No class components.
+- Props are typed via `interface` (not `type`) when the shape may be extended by composition; `type` is fine for unions and one-off shapes.
+- Co-locate component-only types in the component file. Promote to `src/types/` only when re-used across modules.
+
+## Hooks
+
+- Custom hooks live in `src/hooks/` and start with `use`.
+- Side effects only inside `useEffect` / event handlers — never inline in the render body.
+- Dependency arrays are exhaustive. If you're tempted to omit a dep, the value belongs in a ref or the effect belongs elsewhere.
+
+## State
+
+- Local component state via `useState` / `useReducer`. App-wide state via the existing `CartContext` / `SessionContext` providers — do not add a fourth state library.
+
+## Styling
+
+- Tailwind utility classes for layout/spacing. Component-specific overrides via CSS modules co-located with the component.
+
+===== .claude/standards/testing.md
+# Testing standards
+
+The path-scoped rule `.claude/rules/tests.md` adds rules that *only* apply when editing `*.test.ts(x)` files. This file covers cross-cutting expectations.
+
+## Where tests live
+
+- Tests are co-located with source: `Cart.tsx` next to `Cart.test.tsx`. No parallel `__tests__/` mirror tree.
+- Integration tests that span modules live in `tests/integration/`.
+
+## What to test
+
+- Component tests assert on rendered output and user-visible behavior, not internal hook state.
+- API handler tests call the handler function directly with a request shape — never spin up the HTTP layer.
+- Repository tests hit a real PostgreSQL test instance (Docker Compose configures one for CI). Mocking the DB layer is forbidden — we got burned by a mocked test that hid a broken migration.
+
+## What not to test
+
+- Generated code (Prisma client, OpenAPI types).
+- Third-party library behavior — trust the library or wrap it.
+
+===== CLAUDE.md
+# E-Commerce Platform — Shared Claude Code Conventions
+
+This file is the **project-level** entry point for the e-commerce monorepo. Every teammate's Claude session loads it automatically.
+
+## Scope: what belongs here vs. elsewhere
+
+Claude Code resolves configuration in a hierarchy:
+
+| Scope | Path | Purpose |
+|-------|------|---------|
+| **Project-level** | `./CLAUDE.md`, `.claude/standards/`, `.claude/rules/` | Conventions for *this* repo. Lives in git. Shared with the whole team. |
+| **User-level** | `~/.claude/CLAUDE.md`, `~/.claude/commands/`, `~/.claude/skills/` | Personal preferences. **Not shared via version control** — they stay on your laptop and never reach teammates. |
+| **Directory-level** | `path/CLAUDE.md` inside a subdir | Conventions narrower than the whole repo. We prefer `.claude/rules/` with glob `paths:` instead, so cross-cutting conventions (e.g. test files everywhere) work cleanly. |
+
+If something would only matter to you — your preferred commit-message style, your editor-specific snippets, a personal `/morning` summary command — put it under `~/.claude/`. Anything the whole team should agree on goes here in `./CLAUDE.md` or under `.claude/standards/`.
+
+## Shared standards (modular via @-imports)
+
+The actual conventions live in focused files so this entry point stays scannable:
+
+- @.claude/standards/frontend.md
+- @.claude/standards/api.md
+- @.claude/standards/database.md
+- @.claude/standards/testing.md
+
+Path-scoped rules in [.claude/rules/](.claude/rules/) layer on top of these standards and activate only when Claude is editing matching files (React components, API handlers, test files).
+
+## Repository layout
+
+```
+src/components/   React components (functional + hooks)
+src/pages/        Top-level routes
+src/api/          Node.js API handlers
+src/db/           PostgreSQL repository-pattern modules
+```
+
+Tests are co-located: `Foo.tsx` lives next to `Foo.test.tsx`.
+
+## Troubleshooting
+
+**Convention isn't being followed?** Run `/memory` in your Claude Code session to see exactly which configuration files actually loaded. The most common cause is an instruction that lives in `~/.claude/CLAUDE.md` (user-level, never shared) when it should be in this file or under `.claude/standards/`.
+
+## Team workflows
+
+- `/review <pr-ref>` — codified PR review checklist. See [.claude/commands/review.md](.claude/commands/review.md).
+- `/deploy-check` — read-only pre-deployment validation, runs in a forked sub-agent to keep its output out of your main session. See [.claude/skills/deploy-check/SKILL.md](.claude/skills/deploy-check/SKILL.md).
+
+For decisions about when to use plan mode vs. direct execution on this codebase, see [docs/plan-mode-vs-direct-execution.md](docs/plan-mode-vs-direct-execution.md).
+

@@ -1,0 +1,7 @@
+### hot_state.json size
+     965 data/hot_state.json
+965 bytes  data/hot_state.json
+
+### warm-tier total vs SQL-filtered slice
+warm total: 40
+since 2026-04-01T00:00:00Z (shift C run): 17 returned
